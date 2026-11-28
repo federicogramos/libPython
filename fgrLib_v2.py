@@ -7,9 +7,9 @@
 ## Usa los archivos relativos al pwd (dir de compilacion = dir del .ipynb).
 ##
 ## Uso en el notebook (el setup se inyecta automaticamente al compilar):
-##   informe = Informe("0010_answer")
+##   informe = Informe()
 ##   informe.out("ejemplo1.md", "answer")   # .md  => markdown, wrap <answer>
-##   informe.out("ejemplo2.tex", "answer")  # .tex => LaTeX literal (verbatim)
+##   informe.out("ejemplo2.tex")            # .tex => LaTeX literal (verbatim)
 ##
 ## -- Tablas markdown: se convierten al template estandar (tabular con
 ##    reglas, header/filas coloreadas, table[H]); caption opcional = linea
@@ -40,35 +40,39 @@ LIB_DIR = os.path.dirname(os.path.abspath(__file__))
 #===============================================================================
 # CLASE Informe | Exportacion de bloques de contenido desde archivos
 #===============================================================================
-# El notebook la usa sin importar nada a mano (el setup se inyecta al compilar):
+# Un unico objeto Informe() para todo el notebook (sin nombre: no importa).
+# Cada out()/img() agrega el SIGUIENTE bloque y el PDF imprime los bloques en
+# el orden de las llamadas: el notebook es la unica fuente de verdad del PDF.
 #
-#   informe = Informe("0010_answer")
+#   informe = Informe()
 #   informe.out("ejemplo1.md", "answer")   # .md  => markdown, wrap <answer>
-#   informe.out("ejemplo2.tex", "answer")  # .tex => LaTeX literal (verbatim)
+#   informe.out("ejemplo2.tex")            # .tex => LaTeX literal (verbatim)
 #
 # Reglas:
-# -- .md  : se procesa con la conversion markdown -> latex. Los tokens {nombre}
-#           se reemplazan con las variables globales del notebook al llamar out().
-# -- .tex : se emite VERBATIM envuelto en <latex> (sin conversion alguna).
-# -- wrap="answer" agrega los tags <answer>...</answer> automaticamente.
+# -- Nombre de salida del bloque: ipynb.out/NNNN_nombre_de_entrada.tex donde
+#    NNNN = contador global (orden de llamada, compartido por out() e img()).
+#    El nombre del archivo de entrada es arbitrario: solo identifica el
+#    bloque para el usuario (no tiene otro significado).
+# -- .md  : se procesa con la conversion markdown -> latex al momento de la
+#           llamada. Los tokens {nombre} se reemplazan con las variables
+#           globales del notebook.
+# -- .tex : se emite VERBATIM (sin conversion alguna).
+# -- wrap="answer" envuelve el bloque en un entorno <answer> (caja de respuesta).
 # -- show (opcion) en out(): 'preview' (3 lineas no vacias, por defecto), 'all'
 # (todo) o 'none' (silencio total). Solo cambia el output visual del notebook.
 # -- Tablas markdown: template estandar (table[H], header/filas coloreadas);
 #    caption opcional = linea **bold** inmediatamente anterior a la tabla.
 # -- img() agrega una figura (img/ por defecto, caption = nombre del archivo);
 #    resize opcional ajusta la escala (1 = 100% => 0.85\textwidth, 0.5 = 50%).
-#    Comparte el contador NNNN con out() (ej: img('img/0010/x.png', 'answer')).
-# -- Buses los archivos en input_files/ (directorio por defecto) o como ruta
-#    relativa al directorio del notebook. Cada out() genera el siguiente indice:
-#    NNNN_tipo_0000.tex, NNNN_tipo_0001.tex, ...
+# -- Busca los archivos en input_files/ (directorio por defecto) o como ruta
+#    relativa al directorio del notebook.
 class Informe:
 
 	DIR_INPUT = "input_files"   ## Directorio por defecto de los archivos a incluir.
 
-	def __init__(self, prefix):
-		if not re.match(r"^\d{4}(_[a-zA-Z0-9_]+)?$", prefix):
-			raise ValueError(f"Prefijo invalido: '{prefix}' (formato: NNNN o NNNN_tipo, ej: 0010_answer).")
-		self.prefix = prefix
+	def __init__(self):
+		## Un unico Informe para todo el notebook: el contador es global y el
+		## orden de ejecucion de las celdas define el orden de los bloques.
 		self._count = 0
 		self._base_dir = os.getcwd()
 
@@ -106,49 +110,61 @@ class Informe:
 			return str(env[nombre]) if nombre in env else m.group(0)
 		return re.sub(r"%([a-zA-Z_][a-zA-Z0-9_]*)%", rep, texto)
 
+	@staticmethod
+	def _stem(filename):
+		## Nombre de salida del bloque: basename sin extension, saneado para
+		## que sea seguro como nombre de archivo .tex. Solo identifica el
+		## bloque para el usuario (no tiene otro significado).
+		nombre = os.path.basename(filename)
+		nombre = os.path.splitext(nombre)[0]
+		return re.sub(r"[^A-Za-z0-9_.\-]", "_", nombre)
+
 	def out(self, filename, wrap=None, show="preview"):
-		"""Exporta el contenido de 'filename' como el siguiente bloque del informe.
-		filename : .md (markdown) o .tex (LaTeX literal, passthrough verbatim).
-		wrap     : None (sin envolver) o 'answer' (wrap en <answer>).
-		show     : preview del output del notebook: 'preview' (por defecto: 3
-		           lineas no vacias), 'all' (bloque completo) o 'none' (silencio).
-		Convenio : el nombre del .tex se INFERE del fuente (prefijo + contador),
-		asi que 'filename' debe ser un LITERAL y cada celda hace UNA sola out()."""
+		"""Exporta el contenido de 'filename' como el siguiente bloque del
+		informe (el PDF imprime los bloques en el orden de las llamadas).
+		filename : .md (markdown) o .tex (LaTeX literal, verbatim). El
+		nombre es arbitrario: solo identifica el bloque para el usuario;
+		la salida es ipynb.out/NNNN_<nombre>.tex.
+		wrap     : None o 'answer' (caja de respuesta).
+		show     : 'preview' (3 lineas no vacias, por defecto), 'all'
+		(bloque completo) o 'none' (silencio total).
+		"""
 		if show not in ("preview", "all", "none"):
 			raise ValueError(f"show invalido: '{show}' (valores: 'preview', 'all', 'none').")
+		if wrap is not None and wrap != "answer":
+			raise ValueError(f"wrap invalido: '{wrap}' (solo se soporta 'answer').")
 		ruta = self._resolver(filename)
 		with open(ruta, "r", encoding="utf-8") as f:
 			contenido = f.read()
 			contenido = contenido.replace("\r\n", "\n").replace("\r", "\n")   ## Normalizar EOL.
-		nombre_archivo = f"{self.prefix}_{self._count:04d}.tex"
+		nombre_archivo = f"{self._count:04d}_{self._stem(filename)}.tex"
 		self._count += 1
-		es_tex = filename.lower().endswith(".tex")
+		## Variables globales de la celda que llama a out() (tokens {nombre}).
 		try:
-			env = sys._getframe(1).f_globals   ## Variables globales de la celda que llama a out().
+			env = sys._getframe(1).f_globals
 		except Exception:
 			env = {}
-		if es_tex:
-			## %VAR% con variables del notebook (protocolo de tablas, ej: tab_potencia.tex).
-			contenido = self._sustituir_tokens_pct(contenido, env)
-			cuerpo = f"<latex>\n{contenido.strip()}\n</latex>"
+		if filename.lower().endswith(".tex"):
+			## LaTeX literal: %VAR% con variables del notebook, sin conversion.
+			latex_bloque = self._sustituir_tokens_pct(contenido, env).strip()
+			preview = contenido
 		else:
-			cuerpo = self._sustituir_tokens(contenido, env).strip()
-		if wrap:
-			if wrap != "answer":
-				raise ValueError(f"wrap invalido: '{wrap}' (solo se soporta 'answer').")
-			cuerpo = f"<answer>\n\n{cuerpo}\n\n</answer>"
-		## fgrLib_v2: el contenido PROCESADO (tokens sustituidos, tags aplicados) se
-		## escribe en ipynb.out/<nombre>.tex: es la fuente de verdad del extractor
-		## (procesar_notebook_completo solo lo lee en orden de celdas). El output
-		## del notebook es solo un preview visual para el usuario.
+			## markdown: tokens {nombre}, wrap <answer> y conversion a LaTeX.
+			md_bloque = self._sustituir_tokens(contenido, env).strip()
+			if wrap:
+				md_bloque = f"<answer>\n\n{md_bloque}\n\n</answer>"
+			latex_bloque = traducir_a_latex(md_bloque)
+			preview = md_bloque
+		## El archivo de salida YA es LaTeX final: el .tex principal solo hace
+		## \input de cada bloque en orden (ver generar_indice_informe).
 		carpeta_out = os.path.join(self._base_dir, "ipynb.out")
 		os.makedirs(carpeta_out, exist_ok=True)
 		with open(os.path.join(carpeta_out, nombre_archivo), "w", encoding="utf-8", newline="\n") as f:
-			f.write(cuerpo + "\n")
+			f.write(latex_bloque + "\n")
 		if show == "all":
-			print(f"{cuerpo}\n", flush=True)
+			print(f"{preview}\n", flush=True)
 		elif show == "preview":
-			tot = [l for l in cuerpo.splitlines() if l.strip()]
+			tot = [l for l in preview.splitlines() if l.strip()]
 			vista = "\n".join(tot[:3])
 			if len(tot) > 3:
 				vista += f"\n... {nombre_archivo} - {len(tot)} lineas - show=\"all\" | show=\"none\""
@@ -157,17 +173,15 @@ class Informe:
 
 	def img(self, imagen, resize=1, wrap=None, show="preview"):
 		"""Exporta una figura (entorno figure[H]) como el siguiente bloque
-		del informe. Comparte el contador NNNN con out() (se alternan en el
-		orden en que se llaman).
-		imagen : ruta relativa al notebook (ej: 'img/0010/floorplan_v0.png').
-		         Si no existe la ruta directa se prueba bajo img/ (directorio
-		         por defecto de imagenes, ej: ./informe/img/0010/x.png). Tambien se
-		         acepta sin extension: se prueba png/jpg/jpeg/pdf).
-		resize : escala de la figura (1 = 100% => width=0.85\textwidth, por
-		         defecto; 0.5 = 50% => width=0.425\textwidth, etc.).
+		del informe. Comparte el contador global con out() (se alternan en el
+		orden en que se llaman). La salida es ipynb.out/NNNN_<nombre>.tex.
+		imagen : ruta relativa al notebook (ej: '0010/floorplan_v0.png').
+		Si no existe la ruta directa se prueba bajo img/ (por defecto);
+		tambien se acepta sin extension: se prueba png/jpg/jpeg/pdf.
+		resize : escala (1 = 100% => width=0.85\textwidth; 0.5 = 50%).
+		wrap   : None o 'answer' (figura dentro de una caja de respuesta).
 		show   : igual que out().
-		Convenciones: caption = nombre de archivo sin extension; sin label
-		             (evita labels duplicados entre bloques)."""
+		Convenciones: caption = nombre de archivo sin extension; sin label."""
 		if show not in ("preview", "all", "none"):
 			raise ValueError(f"show invalido: '{show}' (valores: 'preview', 'all', 'none').")
 		if not isinstance(resize, (int, float)) or isinstance(resize, bool) or resize <= 0:
@@ -175,7 +189,7 @@ class Informe:
 		if wrap is not None and wrap != "answer":
 			raise ValueError(f"wrap invalido: '{wrap}' (solo se soporta 'answer').")
 		## Rutas candidatas: directa y con el directorio por defecto de
-		## imagenes (img/ relativo al notebook, ej: ./informe/img).
+		## imagenes (img/ relativo al notebook).
 		ruta = None
 		for _cand in (imagen, os.path.join("img", imagen)):
 			try:
@@ -187,14 +201,17 @@ class Informe:
 			raise FileNotFoundError(
 				f"La imagen '{imagen}' no se encontro (buscada directa y bajo img/).")
 		rel = os.path.relpath(ruta, self._base_dir).replace(chr(92), '/')
-		stem = os.path.splitext(os.path.basename(imagen))[0]
+		## stem: el original (para la caption, se escapa mas abajo) y el
+		## saneado (para el nombre de archivo de salida).
+		stem_caption = os.path.splitext(os.path.basename(imagen))[0]
+		stem = self._stem(os.path.basename(imagen))
 		## caption: stem con los caracteres especiales escapados (un '_' del
 		## nombre de archivo sin escapar rompe la compilacion: 'Missing $ inserted').
-		caption = (stem.replace('\\', r'\textbackslash{}')
+		caption = (stem_caption.replace('\\', r'\textbackslash{}')
 			.replace('&', r'\&').replace('%', r'\%')
 			.replace('$', r'\$').replace('#', r'\#')
 			.replace('_', r'\_').replace('{', r'\{').replace('}', r'\}'))
-		nombre_archivo = f"{self.prefix}_{self._count:04d}.tex"
+		nombre_archivo = f"{self._count:04d}_{stem}.tex"
 		self._count += 1
 		width = 0.85 * resize   ## resize=1 (100%) => 0.85\textwidth (comportamiento original).
 		fig = (
@@ -204,17 +221,16 @@ class Informe:
 			f"\\caption{{{caption}}}\n"
 			"\\end{figure}"
 		)
-		cuerpo = f"<latex>\n{fig}\n</latex>"
-		if wrap:
-			cuerpo = f"<answer>\n\n{cuerpo}\n\n</answer>"
+		## El archivo de salida YA es LaTeX final (ver generar_indice_informe).
+		latex_bloque = fig if wrap is None else traducir_a_latex(f"<answer>\n\n{fig}\n\n</answer>")
 		carpeta_out = os.path.join(self._base_dir, "ipynb.out")
 		os.makedirs(carpeta_out, exist_ok=True)
 		with open(os.path.join(carpeta_out, nombre_archivo), "w", encoding="utf-8", newline="\n") as f:
-			f.write(cuerpo + "\n")
+			f.write(latex_bloque + "\n")
 		if show == "all":
-			print(f"{cuerpo}\n", flush=True)
+			print(f"{fig}\n", flush=True)
 		elif show == "preview":
-			tot = [l for l in cuerpo.splitlines() if l.strip()]
+			tot = [l for l in fig.splitlines() if l.strip()]
 			vista = "\n".join(tot[:3])
 			if len(tot) > 3:
 				vista += f"\n... {nombre_archivo} - {len(tot)} lineas - show=\"all\" | show=\"none\""
@@ -222,7 +238,7 @@ class Informe:
 
 
 	def __repr__(self):
-		return f'Informe(prefix="{self.prefix}", proximo=_"{self._count:04d}")'
+		return f'Informe(proximo_bloque="{self._count:04d}")'
 
 
 
@@ -393,6 +409,24 @@ def traducir_a_latex(md_texto):
 		'\u2202': '$\\partial$',   ## derivada parcial
 		'\u2205': '$\\varnothing$', ## vacio
 		'\u00B1': '$\\pm$',        ## mas o menos
+		'\u2194': '$\\leftrightarrow$', ## flecha doble izquierda-derecha
+		'\u2229': '$\\cap$',         ## interseccion (curva tipo campana / maximo intermedio)
+		'\u221D': '$\\propto$',      ## proporcional a
+		## signo menos superindice: se reemplaza en PAREJA con el digito que lo
+		## sigue (reemplazarlo solo cortaria el exponente: '10⁻³' no debe
+		## quedar '10$^{-}$³'). La base '×10' queda en texto y el exponente
+		## completo va a matematica: '×10⁻³' => '×10$^{-3}$'. Un '⁻' suelto
+		## (sin digito mapeado detras) lo toma el bloque U+2070-U+209F de
+		## abajo como fallback: \\textsuperscript{-}.
+		'\u207B\u00B9': '$^{-1}$',   ## menos uno superindice
+		'\u207B\u00B2': '$^{-2}$',   ## menos dos superindice
+		'\u207B\u00B3': '$^{-3}$',   ## menos tres superindice
+		'\u207B\u2074': '$^{-4}$',   ## menos cuatro superindice
+		'\u207B\u2075': '$^{-5}$',   ## menos cinco superindice
+		'\u207B\u2076': '$^{-6}$',   ## menos seis superindice
+		'\u207B\u2077': '$^{-7}$',   ## menos siete superindice
+		'\u207B\u2078': '$^{-8}$',   ## menos ocho superindice
+		'\u207B\u2079': '$^{-9}$',   ## menos nueve superindice
 		'\u0394': '$\\Delta$',     ## delta mayuscula
 		'\u2026': '\\textellipsis', ## puntos suspensivos
 		'\u2013': '--',              ## guion medio (en-dash)
@@ -424,6 +458,52 @@ def traducir_a_latex(md_texto):
 		'\u03A6': '$\\Phi$',     ## Phi
 		'\u03A8': '$\\Psi$',     ## Psi
 		'\u03A9': '$\\Omega$',   ## Omega
+		## Superindices y subindices (bloque U+2070-U+209F): pdflatex + utf8
+		## no los conoce. Se pasan a \textsuperscript/\textsubscript (modo
+		## texto, pegados a la base sin espacios: "10^-6" =>
+		## 10\textsuperscript{-}\textsuperscript{6}). Los superindices 1/2/3
+		## (U+00B9/B2/B3) ya estan en Latin-1 y los cubre utf8.def.
+		'\u2070': '\\textsuperscript{0}',  ## superindice 0
+		'\u2074': '\\textsuperscript{4}',  ## superindice 4
+		'\u2075': '\\textsuperscript{5}',  ## superindice 5
+		'\u2076': '\\textsuperscript{6}',  ## superindice 6
+		'\u2077': '\\textsuperscript{7}',  ## superindice 7
+		'\u2078': '\\textsuperscript{8}',  ## superindice 8
+		'\u2079': '\\textsuperscript{9}',  ## superindice 9
+		'\u207A': '\\textsuperscript{+}',  ## superindice +
+		'\u207B': '\\textsuperscript{-}',  ## superindice -
+		'\u207C': '\\textsuperscript{=}',  ## superindice =
+		'\u207D': '\\textsuperscript{(',  ## superindice (
+		'\u207E': '\\textsuperscript{)',  ## superindice )
+		'\u207F': '\\textsuperscript{n}',  ## superindice n
+		'\u2080': '\\textsubscript{0}',    ## subindice 0
+		'\u2081': '\\textsubscript{1}',    ## subindice 1
+		'\u2082': '\\textsubscript{2}',    ## subindice 2
+		'\u2083': '\\textsubscript{3}',    ## subindice 3
+		'\u2084': '\\textsubscript{4}',    ## subindice 4
+		'\u2085': '\\textsubscript{5}',    ## subindice 5
+		'\u2086': '\\textsubscript{6}',    ## subindice 6
+		'\u2087': '\\textsubscript{7}',    ## subindice 7
+		'\u2088': '\\textsubscript{8}',    ## subindice 8
+		'\u2089': '\\textsubscript{9}',    ## subindice 9
+		'\u208A': '\\textsubscript{+}',    ## subindice +
+		'\u208B': '\\textsubscript{-}',    ## subindice -
+		'\u208C': '\\textsubscript{=}',    ## subindice =
+		'\u208D': '\\textsubscript{(',    ## subindice (
+		'\u208E': '\\textsubscript{)',    ## subindice )
+		'\u2090': '\\textsubscript{a}',    ## subindice a
+		'\u2091': '\\textsubscript{e}',    ## subindice e
+		'\u2092': '\\textsubscript{o}',    ## subindice o
+		'\u2093': '\\textsubscript{x}',    ## subindice x
+		'\u2094': '\\textsubscript{e}',    ## subindice e (script, notacion e-10)
+		'\u2095': '\\textsubscript{h}',    ## subindice h
+		'\u2096': '\\textsubscript{k}',    ## subindice k
+		'\u2097': '\\textsubscript{l}',    ## subindice l
+		'\u2098': '\\textsubscript{m}',    ## subindice m
+		'\u2099': '\\textsubscript{n}',    ## subindice n
+		'\u209A': '\\textsubscript{p}',    ## subindice p
+		'\u209B': '\\textsubscript{s}',    ## subindice s
+		'\u209C': '\\textsubscript{t}',    ## subindice t
 	}
 	for _ch, _eq in _UNICODE_A_LATEX.items():
 		md_texto = md_texto.replace(_ch, _eq)
@@ -469,9 +549,12 @@ def traducir_a_latex(md_texto):
 		'c c X p{5.2cm}' => sin barras verticales;
 		'c | c | X' => verticales donde se escriban.
 		Si viene vacia (sin directiva): heuristica (una columna es 'X' si
-		alguna celda suya supera 30 caracteres; tabularx reparte el ancho
-		restante entre las X) + reja completa por defecto (bordes en las
-		4 caras de cada celda)."""
+		alguna celda suya supera 30 caracteres) + reja completa por defecto
+		(bordes en las 4 caras de cada celda).
+		Entorno: tabularx{\textwidth} solo si la spec tiene al menos una
+		columna X (tabularx sin X no reparte el ancho y deja una columna
+		vacia extra al final); si no hay X => tabular comun (ancho natural;
+		el float con \centering la centra igual)."""
 		if not cols:
 			if filas:
 				anchos = [max(len(c) for c in col) for col in zip(cab, *filas)]
@@ -482,8 +565,12 @@ def traducir_a_latex(md_texto):
 			## defecto (sin directiva): reja completa, una '|' entre cada columna.
 			cols = '|'.join([''] + cols.split() + [''])
 		## con directiva: la spec va tal cual se escribio.
-		env_in = f"\\begin{{tabularx}}{{\\textwidth}}{{{cols}}}"
-		env_out = "\\end{tabularx}"
+		if re.search(r'(?<![A-Za-z])X', cols):
+			env_in = f"\\begin{{tabularx}}{{\\textwidth}}{{{cols}}}"
+			env_out = "\\end{tabularx}"
+		else:
+			env_in = f"\\begin{{tabular}}{{{cols}}}"
+			env_out = "\\end{tabular}"
 		out = [env_in, "\\hline"]
 		out.append("\\rowcolor{tabColorHdr_085}\n    " + " & ".join(cab) + " \\\\ \\hline")
 		for f in filas:
@@ -711,110 +798,30 @@ def traducir_a_latex(md_texto):
 
 
 
-def procesar_notebook_completo(verbose=False):
-	"""Recorre el notebook en dos pasadas:
-	Pasada 1: Infere cada bloque desde el FUENTE de las celdas (prefijo de
-	          Informe("<prefijo>") + contador) y lee su contenido procesado del
-	          archivo que out() escribio en ipynb.out (NNNN_xxxx_iiii.tex),
-	          agrupandolo por prefijo en memoria.
-	Pasada 2: Toma el Markdown consolidado de cada familia (NNNN_xxxx), lo traduce de un
-	          solo viaje (lo que mergea los <answer> contiguos) y genera un NUEVO archivo
-	          intermedio consolidado.
-	"""
-	nombre_notebook = get_this_ipynb_filename()
-	
-	with open(nombre_notebook, "r", encoding="utf-8") as f:
-		cells = json.load(f)["cells"]
-		
-	# Diccionario para agrupar el Markdown por prefijo base
-	bloques_unificados = {}  # Clave: "0001_answer" -> Valor: [lista de bloques md]
-	orden_prefijos = []      # Guarda el orden cronológico de los prefijos
-
-	archivos_originales_count = 0
-	archivos_intermedios_count = 0
-
-	carpeta_salida = os.path.abspath(os.path.join(os.getcwd(), "ipynb.out"))
-	os.makedirs(carpeta_salida, exist_ok=True)
-
-	# ==========================================================================
-	# PASADA 1: LECTURA DE BLOQUES (escritos por out()) Y AGRUPAMIENTO POR PREFIJO
-	# ==========================================================================
-	## El nombre del bloque se INFERE del FUENTE de la celda: el prefijo de
-	## Informe("<prefijo>") + un contador por prefijo que espeja el _count real.
-	## Convenio: 1 celda => N out()/img() (se procesan en orden de aparicion,
-## uno por bloque, y el filename de cada llamada es un LITERAL).
-	## El CONTENIDO se lee de ipynb.out/<nombre>.tex (out() lo escribio con los
-	## tokens ya sustituidos y los tags aplicados); el output del notebook es
-	## solo un preview y no se usa para nada.
-	counters = {}            ## prefijo -> siguiente indice
-	prefijo_corriente = None ## ultimo Informe("<prefijo>") visto en el fuente
-
-	for cell in cells:
-		fuente_celda = "".join(cell["source"])
-		## Quitar comentarios de linea (# ...): el fuente de celdas que SOLO
-		## documenta (ej: la celda de protocolo) no debe activar bloques.
-		fuente_celda = chr(10).join(
-			l.split("#")[0] for l in fuente_celda.splitlines())
-
-		if cell["cell_type"] == "code":
-			m_pref = re.search(r'\bInforme\(\s*["\']([^"\']+)["\']', fuente_celda)
-			if m_pref:
-				## Instancia nueva => su contador arranca en 0 (como el _count real).
-				counters[m_pref.group(1)] = 0
-				prefijo_corriente = m_pref.group(1)
-			for m_out in re.finditer(r'\.\s*(?:out|img)\(\s*["\']([^"\']+)["\']', fuente_celda):
-				if prefijo_corriente is None:
-					print(f"⚠ Celda con out() pero sin Informe('<prefijo>') visible: bloque ignorado (out(\"{m_out.group(1)}\")).", flush=True)
-					break
-				idx = counters.get(prefijo_corriente, 0)
-				counters[prefijo_corriente] = idx + 1
-				nombre_tex = f"{prefijo_corriente}_{idx:04d}.tex"
-				ruta_bloque = os.path.join(carpeta_salida, nombre_tex)
-				if not os.path.exists(ruta_bloque):
-					raise FileNotFoundError(
-						f"No existe {ruta_bloque}: el notebook debio ejecutarse antes de extraer.")
-				with open(ruta_bloque, "r", encoding="utf-8") as f:
-					bloque_md = f.read().strip("\n")
-				archivos_originales_count += 1
-				if verbose:
-					print(f"☑ Original leído: {ruta_bloque}")
-				if prefijo_corriente not in bloques_unificados:
-					bloques_unificados[prefijo_corriente] = []
-					orden_prefijos.append(prefijo_corriente)
-				bloques_unificados[prefijo_corriente].append(bloque_md + "\n\n")
-
-		elif cell["cell_type"] == "markdown":
-			## Celda markdown "suelta" (sin out()): se agrega al grupo abierto
-			## mas reciente (solo afecta al archivo intermedio consolidado).
-			texto_md = "".join(cell["source"])
-			if texto_md.strip() and orden_prefijos:
-				bloques_unificados[orden_prefijos[-1]].append(texto_md + "\n\n")
-
-
-	# ==========================================================================
-	# PASADA 2: GENERACIÓN DE ARCHIVOS INTERMEDIOS CONSOLIDADOS
-	# ==========================================================================
-	for prefijo in orden_prefijos:
-		contenido_acumulado = "".join(bloques_unificados[prefijo])
-		if not contenido_acumulado.strip():
-			continue
-			
-		# Pasamos el bloque entero. Aquí tu regex de 'traducir_a_latex' 
-		# va a unificar todos los <answer> contiguos en un único entorno.
-		latex_consolidado = traducir_a_latex(contenido_acumulado)
-		
-		# Creamos el nuevo archivo intermedio (Ej: 0001_answer.tex)
-		ruta_archivo_intermedio = os.path.join(carpeta_salida, f"{prefijo}.tex")
-		
-		with open(ruta_archivo_intermedio, "w", encoding="utf-8") as f_out:
-			f_out.write(latex_consolidado)
-			
-		archivos_intermedios_count += 1
-		if verbose:
-			print(f"⛭ Generado Intermedio Consolidado: {ruta_archivo_intermedio}")
-
-	if not verbose:
-		print(f"☑ Proceso de extracción completo. Originales: {archivos_originales_count} | Nuevos Intermedios: {archivos_intermedios_count}")
+def generar_indice_informe(ruta_latex=None, nombre_indice="contenido.tex"):
+	"""Genera ipynb.out/contenido.tex: un \\input por bloque, ordenado por
+	contador (== orden de ejecucion del notebook). El .tex principal solo hace
+	\\input de este indice: el notebook es la unica fuente del PDF."""
+	base_dir = os.getcwd()
+	carpeta_out = os.path.abspath(os.path.join(base_dir, "ipynb.out"))
+	if not os.path.isdir(carpeta_out):
+		raise FileNotFoundError("No existe ipynb.out/: el notebook debio ejecutarse antes de compilar.")
+	## Bloques = los archivos NNNN_nombre.tex que escribieron out()/img().
+	patron_bloque = re.compile(r"^(\d{4})_[A-Za-z0-9_.\-]+\.tex$")
+	bloques = []
+	for nombre in os.listdir(carpeta_out):
+		m = patron_bloque.match(nombre)
+		if m:
+			bloques.append((int(m.group(1)), nombre))
+	bloques.sort()   ## contador unico por ejecucion => orden de las llamadas.
+	if ruta_latex is None:
+		ruta_latex = os.path.join(base_dir, "latex")
+	dir_rel = os.path.relpath(carpeta_out, ruta_latex).replace(os.sep, "/")
+	lineas = [f"\\input{{{dir_rel}/{nombre}}}" for _, nombre in bloques]
+	with open(os.path.join(carpeta_out, nombre_indice), "w", encoding="utf-8", newline="\n") as f:
+		f.write("\n".join(lineas) + "\n")
+	print(f"☑ Indice generado: ipynb.out/{nombre_indice} ({len(lineas)} bloques).", flush=True)
+	return len(lineas)
 
 
 #===============================================================================
@@ -1025,10 +1032,10 @@ def procesar_y_compilar_informe(nombre_notebook, texFile, clean):
 			pass
 	# SILENCIAR ADVERTENCIA DE ZMQ: Oculta el cartel molesto del bucle de eventos asíncronos en Windows 
 	warnings.filterwarnings("ignore", category=RuntimeWarning, message=".*Proactor event loop.*") 
-	
+
 	base_dir = os.getcwd() 
 
-	# LIMPIEZA PREVENTIVA AL INICIO: Borra fantasmas de corridas anteriores.
+	# LIMPIEZA PREVENTIVA AL INICIO: borra fantasmas de corridas anteriores.
 	ruta_ipynb_out = os.path.abspath(os.path.join(base_dir, "ipynb.out"))
 	if os.path.exists(ruta_ipynb_out):
 		shutil.rmtree(ruta_ipynb_out)
@@ -1040,17 +1047,9 @@ def procesar_y_compilar_informe(nombre_notebook, texFile, clean):
 		shutil.rmtree(ruta_latex_tmp)
 		print("♻ Limpieza inicial: Archivos auxiliares de LaTeX (tmp) eliminados.", flush=True)
 
-	## Borra fantasmas de corridas crashadas (si existian, el os.rename del
-	## intercambio en caliente del espejo fallaba con FileExistsError).
-	for _ghost in ("ipynb.out_original_bak", "ipynb.out_compile"):
-		_ruta_ghost = os.path.abspath(os.path.join(base_dir, _ghost))
-		if os.path.exists(_ruta_ghost):
-			shutil.rmtree(_ruta_ghost)
-			print(f"♻ Limpieza inicial: {_ghost} (fantasma) eliminada.", flush=True)
-
 	# Convertir la ruta del .tex a RUTA ABSOLUTA para evitar bloqueos de Windows 
 	ruta_tex_absoluta = os.path.abspath(os.path.join(base_dir, "latex", texFile)) 
-	
+
 	print(f"⛭ Ejecutando Notebook: {nombre_notebook}...", flush=True) 
 	try: 
 		with open(nombre_notebook, "r", encoding="utf-8") as f: 
@@ -1073,96 +1072,32 @@ def procesar_y_compilar_informe(nombre_notebook, texFile, clean):
 			nbformat.write(nb, f) 
 		print("☑ Ejecución celdas ok. Output saved.", flush=True) 
 	except CellExecutionError as e: 
-		print("\n❌ EL NOTEBOOK SE DETUVO PORQUE UNA CELDA TARDÓ DEMASIADO O FALLÓ:", flush=True) 
-		print(e, flush=True) 
+		print("\n❌ EL NOTEBOOK SE DETUVO PORQUE UNA CELDA TARDÓ DEMASIADO O FALLÓ:", flush=True)
+		print(e, flush=True)
 		sys.exit(1) 
 	except Exception as e: 
-		print(f"❌ Error general en la preparación: {e}", flush=True) 
+		print(f"❌ Error general en la preparación: {e}", flush=True)
 		sys.exit(1) 
 		
-	print("Generando ipynb.out desde bloques especificados ipynb...", flush=True) 
-	procesar_notebook_completo() 
-
-	# ==========================================================================
-	# >>> ENTORNO ESPEJO TEMPORAL PARA COMPILACIÓN DE MERGES SEGURA <<<
-	# ==========================================================================
-	ruta_ipynb_compile = os.path.abspath(os.path.join(base_dir, "ipynb.out_compile"))
-	ruta_ipynb_backup = os.path.abspath(os.path.join(base_dir, "ipynb.out_original_bak"))
-
-	if os.path.exists(ruta_ipynb_out):
-		print("⛭ Estructurando entorno de compilación temporal en espejo...", flush = True)
-		# 1. Clonamos ipynb.out intacto en una carpeta temporal de compilación
-		if os.path.exists(ruta_ipynb_compile):
-			shutil.rmtree(ruta_ipynb_compile)
-		shutil.copytree(ruta_ipynb_out, ruta_ipynb_compile)
-		
-		# 2. Hacemos las modificaciones de merge SOLO en la carpeta temporal espejo
-		archivos_en_compile = os.listdir(ruta_ipynb_compile)
-		for archivo in archivos_en_compile:
-			# Validamos que sea un archivo de texto consolidado intermedio (ej: 0001_answer.tex)
-			if archivo.endswith(".tex") and not re.search(r'_\d{4}\.tex$', archivo):
-				prefijo_base = archivo.replace(".tex", "")
-				ruta_consolidada = os.path.join(ruta_ipynb_compile, archivo)
-				
-				with open(ruta_consolidada, "r", encoding="utf-8") as f_cons:
-					contenido_mergeado = f_cons.read()
-				
-				# Buscamos sus archivos hijos individuales asociados (ej: _0000.tex, _0001.tex)
-				patron_hijos = re.compile(rf'^{re.escape(prefijo_base)}_\d{{4}}\.tex$')
-				archivos_hijos = sorted([f for f in archivos_en_compile if patron_hijos.match(f)])
-				
-				for idx, archivo_hijo in enumerate(archivos_hijos):
-					ruta_hijo = os.path.join(ruta_ipynb_compile, archivo_hijo)
-					with open(ruta_hijo, "w", encoding="utf-8") as f_hijo:
-						if idx == 0:
-							# El archivo _0000 absorbe TODO el contenido mergeado de un viaje
-							f_hijo.write(contenido_mergeado)
-						else:
-							# Los archivos _0001, _0002, etc., quedan vacíos para no duplicar en el PDF
-							f_hijo.write(f"% Contenido absorbido unificadamente en el archivo _0000 de {prefijo_base}\n")
-
-		# 3. Intercambiamos las carpetas en caliente para engañar a LaTeX:
-		# Resguardamos la original intacta y ponemos la clonada modificada como 'ipynb.out'
-		os.rename(ruta_ipynb_out, ruta_ipynb_backup)
-		os.rename(ruta_ipynb_compile, ruta_ipynb_out)
-	# ==========================================================================
+	## El notebook ya dejo en ipynb.out los bloques en LaTeX final, en el
+	## orden de las llamadas. Solo queda armar el indice que el .tex principal
+	## va a \input (no hay extraccion, agrupacion ni merge: el notebook ES
+	## el documento).
+	print("Generando indice de bloques (ipynb.out/contenido.tex)...", flush=True) 
+	generar_indice_informe(ruta_latex=os.path.join(base_dir, "latex")) 
 
 	print("⛭ Compilando LaTeX...", flush=True) 
-	
+
 	codigo_salida = 0  ## 0 = compilo ok | 1 = la compilacion de LaTeX fallo.
-	try:
-		import gc 
-		gc.set_threshold(0) 
-
-		## Invocamos la compilación. LaTeX leerá la carpeta 'ipynb.out' modifica
-		## a temporalmente.
-		print("⛭ Pasada 1/2...", flush = True)	## Doble pasada p/ paquete "las
-			## tpage". Pasada 1: genera auxiliar. Me aseguro con clean = 0 que e
-			## n esta pasada auxiliar no se borran los archivos temporales.
-		if compilar_pdf_automatico(ruta_tex_absoluta, 0):
-			print("⛭ Pasada 2/2...", flush = True)	# Pasada 2: Lee el auxiliar y a
-			## plica el número de paginas final.
-			if not compilar_pdf_automatico(ruta_tex_absoluta, clean):
-				codigo_salida = 1
-		else:
-			print("⛭ La pasada 1/2 fallo: se omite la pasada 2/2 (ver el reporte de errores arriba).", flush = True)
+	## Doble pasada por el paquete "lastpage" (total de paginas en el pie).
+	print("⛭ Pasada 1/2...", flush = True)
+	if compilar_pdf_automatico(ruta_tex_absoluta, 0):
+		print("⛭ Pasada 2/2...", flush = True)
+		if not compilar_pdf_automatico(ruta_tex_absoluta, clean):
 			codigo_salida = 1
+	else:
+		print("⛭ La pasada 1/2 fallo: se omite la pasada 2/2 (ver el reporte de errores arriba).", flush = True)
+		codigo_salida = 1
 
-	finally:
-		# ==========================================================================
-		# >>> RESTAURACIÓN DE SEGURIDAD INDESTRUCTIBLE EN EL FINALLY <<<
-		# ==========================================================================
-		# Ocurra lo que ocurra (termine bien o falle LaTeX), devolvemos tus archivos 
-		# originales exactamente a su lugar en ipynb.out y borramos la basura temporal.
-		if os.path.exists(ruta_ipynb_backup):
-			if os.path.exists(ruta_ipynb_out):
-				shutil.rmtree(ruta_ipynb_out) # Borramos la modificada de compilación
-			os.rename(ruta_ipynb_backup, ruta_ipynb_out) # Restauramos tu carpeta original intacta
-			print("☑ Restauración completa: Tus archivos originales en ipynb.out quedaron intactos.", flush=True)
-		
-		if os.path.exists(ruta_ipynb_compile):
-			shutil.rmtree(ruta_ipynb_compile)
-		# ==========================================================================
-
-	# 4. Salida limpia saltándose los cuelgues de hilos ocultos de Python
+	# Salida limpia saltandose los cuelgues de hilos ocultos de Python
 	os._exit(codigo_salida)
