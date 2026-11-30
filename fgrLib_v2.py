@@ -17,6 +17,10 @@
 ## -- img() agrega una figura (img/ por defecto, caption = nombre del archivo);
 ##    resize opcional ajusta la escala (1 = 100% => 0.85\textwidth, 0.5 = 50%).
 ##    Comparte el contador NNNN con out().
+## -- Imagenes en .md: ![alt](ruta) => figure[H]. Ruta: la directa o bajo img/.
+##    Escala con la directiva <!-- image: N --> en la linea previa (igual que
+##    las tablas); caption = linea *cursiva* siguiente (si no, el alt).
+## -- Comentarios HTML <!-- ... -->: se ocultan del PDF (se quedan en el .md).
 ## Anotaciones de formato:
 ## -- Párrafos se separan cuando tengo nueva linea en el medio como "espaciador".
 ## -- Por defecto no hay margen en 1er linea de parrafo. Usar &emsp; de ser
@@ -64,6 +68,10 @@ LIB_DIR = os.path.dirname(os.path.abspath(__file__))
 #    caption opcional = linea **bold** inmediatamente anterior a la tabla.
 # -- img() agrega una figura (img/ por defecto, caption = nombre del archivo);
 #    resize opcional ajusta la escala (1 = 100% => 0.85\textwidth, 0.5 = 50%).
+# -- Imagenes en .md: ![alt](ruta) => figure[H]. Ruta: la directa o bajo img/
+#    (por defecto). Escala con <!-- image: N --> en la linea previa; caption =
+#    linea *cursiva* despues de la imagen (si no, el alt).
+# -- Comentarios HTML <!-- ... -->: se ocultan del PDF (se quedan en el .md).
 # -- Busca los archivos en input_files/ (directorio por defecto) o como ruta
 #    relativa al directorio del notebook.
 class Informe:
@@ -643,9 +651,146 @@ def traducir_a_latex(md_texto):
 		return placeholder(FakeMatch(latex_table_str))
 	md_texto = re.sub(pattern_tab, table_sub, md_texto, flags=re.DOTALL)
 
+	# ========================================================================
+	# IMAGENES MARKDOWN:  ![alt](ruta)  =>  figure[H] + \includegraphics.
+	# Mismo metodo que las tablas: directiva <!-- ... --> en la linea previa
+	# inmediata (<!-- image: N -->) y linea adyacente consumida como caption.
+	# -- Ruta por defecto: se intenta la ruta tal cual (relativa al notebook)
+	#    y luego bajo img/ (directorio por defecto). Si no existe => error.
+	# -- Directiva <!-- image: ESCALA --> en la linea previa inmediata fija la
+	#    escala (1 = 100% => 0.85\textwidth, 0.5 = 50%, 0.25 = 25%). Sin
+	#    directiva (o vacia) => escala 1.
+	# -- Caption: si la linea SIGUIENTE inmediata es una linea *cursiva* pura
+	#    (*leyenda*), esa linea pasa a ser el \caption (y se quita del cuerpo).
+	#    Si no hay, el caption = texto alternativo del markdown (puede ser '').
+	# Se protege con placeholder ANTES de los escapes globales de '%' y '_'.
+	RE_MD_IMG  = re.compile(r'^\s*!\[([^\]]*)\]\(([^)]*)\)\s*$')
+	RE_IMG_DIR = re.compile(r'^\s*<!--\s*image\s*:\s*([^>]*?)\s*-->')
+	RE_CAP_IT  = re.compile(r'^\s*\*([^*]+)\*\s*$')   ## linea *cursiva* pura
+
+	def _esc_img_caption(s):
+		## Escape minimo para \caption: chars que rompen el modo texto.
+		return (s.replace('&', '\\&').replace('%', '\\%')
+		         .replace('#', '\\#').replace('_', '\\_'))
+
+	def _resolver_img_md(ruta):
+		## Intenta la ruta tal cual (relativa al notebook) y luego bajo img/.
+		base = os.getcwd()
+		cands = ([ruta] if os.path.isabs(ruta)
+		         else [os.path.join(base, ruta), os.path.join(base, "img", ruta)])
+		for c in cands:
+			if os.path.isfile(c):
+				return c
+		return None
+
+	_img_lineas = md_texto.split('\n')
+	_img_nuevas = []
+	_img_i = 0
+	_in_code = False   ## no convertir '![...]' que este dentro de un <code>
+	while _img_i < len(_img_lineas):
+		_l = _img_lineas[_img_i]
+		if _l.lstrip().startswith('<code'):
+			_in_code = True
+		_m = None if _in_code else RE_MD_IMG.match(_l)
+		if _m:
+			_alt = _m.group(1).strip()
+			_ruta = _m.group(2).strip()
+			if _ruta and ' ' in _ruta:
+				_ruta = _ruta.split()[0]   ## descarta el "title" opcional del md
+			if not _ruta:
+				raise ValueError(f"Imagen sin ruta en esta linea: {_l.strip()}")
+			## escala: directiva <!-- image: N --> en la linea previa inmediata
+			_escala = 1.0
+			_k = len(_img_nuevas) - 1
+			while _k >= 0 and _img_nuevas[_k].strip() == "":
+				_k -= 1
+			if _k >= 0:
+				_md = RE_IMG_DIR.match(_img_nuevas[_k])
+				if _md:
+					_tok = _md.group(1).strip()
+					try:
+						_escala = float(_tok) if _tok else 1.0
+					except ValueError:
+						raise ValueError(
+							f"<!-- image: {_tok} -->: la escala debe ser numerica (ej: 0.5).")
+					if _escala <= 0:
+						raise ValueError(
+							f"<!-- image: {_tok} -->: la escala debe ser > 0.")
+					del _img_nuevas[_k:]   ## consume la directiva
+			## caption: linea siguiente inmediata pura cursiva, si no el alt
+			_sig = _img_lineas[_img_i + 1] if _img_i + 1 < len(_img_lineas) else ""
+			_cm = RE_CAP_IT.match(_sig) if _sig else None
+			if _cm:
+				_caption = _cm.group(1).strip()
+				_img_i += 2   ## consume la imagen + la linea de caption
+			else:
+				_caption = _alt
+				_img_i += 1
+			## resolver la ruta y armar el figure (path relativo con '../'
+			## igual que img(): el .tex principal vive en latex/).
+			_abs = _resolver_img_md(_ruta)
+			if _abs is None:
+				raise FileNotFoundError(
+					f"Imagen '{_ruta}' no encontrada. Buscada en: '{_ruta}' e "
+					f"'img/{_ruta}' (dir del notebook: {os.getcwd()}).")
+			_rel = os.path.relpath(_abs, os.getcwd()).replace(chr(92), '/')
+			_width = 0.85 * _escala
+			_cap_tex = _esc_img_caption(_caption) if _caption else ""
+			_cap_ln = f"\\caption{{{_cap_tex}}}\n" if _cap_tex else ""
+			_fig = (
+				"\\begin{figure}[H]\n"
+				"\\centering\n"
+				f"\\includegraphics[width={_width:.10g}\\textwidth]{{../{_rel}}}\n"
+				f"{_cap_ln}"
+				"\\end{figure}"
+			)
+			_key = f"MATHBLOCKX{len(math_blocks)}X"
+			math_blocks[_key] = _fig
+			_img_nuevas.append(_key)
+			continue
+		_img_nuevas.append(_l)
+		if _l.strip() == '</code>':
+			_in_code = False
+		_img_i += 1
+	md_texto = '\n'.join(_img_nuevas)
 
 	# 1. Aislar bloques de código y ecuaciones
 	md_texto = re.sub(r'<code([^>]*?)>(.*?)</code>', code_placeholder, md_texto, flags=re.DOTALL)
+
+	# 1b. Ocultar comentarios HTML <!-- ... -->: se quedan en el .md pero no
+	#     salen al PDF. Va DESPUES de proteger <code>/<latex> (placeholders) y de
+	#     consumir las directivas <!-- image: --> y <!-- tabla: -->, pero ANTES
+	#     de los escapes globales (%, _, *) para que el texto de los comentarios
+	#     no interfiera. Una linea ocupada SOLO por un comentario se quita entera
+	#     (sin dejar linea vacia que sume espaciado); soporta comentarios multilinea.
+	def _quitar_comentarios_html(txt):
+		out, in_c = [], False
+		for ln in txt.split('\n'):
+			if in_c:
+				end = ln.find('-->')
+				if end != -1:
+					in_c = False
+					resto = ln[end + 3:].strip()
+					if resto:
+						out.append(resto)
+				continue
+			start = ln.find('<!--')
+			if start == -1:
+				out.append(ln)
+			else:
+				before = ln[:start].rstrip()
+				end = ln.find('-->', start)
+				if end == -1:
+					if before:
+						out.append(before)
+					in_c = True
+				else:
+					after = ln[end + 3:].strip()
+					pieza = (before + ' ' + after).strip() if (before or after) else ''
+					if pieza:
+						out.append(pieza)
+		return '\n'.join(out)
+	md_texto = _quitar_comentarios_html(md_texto)
 	## Span `mono`: proteger ANTES de la regla de matematica. Un '$' de script
 	## ('$i', 'ca_cnt($bc)') se escaparia mal: la regla \$...\$ empareja '$' que
 	## estan en spans distintos o los deja sueltos. El '_' se escapa a mano:
