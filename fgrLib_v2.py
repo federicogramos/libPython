@@ -1,6 +1,6 @@
 ##==============================================================================
 ## Filename: fgrLib_v2.py
-## Version: 20261121
+## Version: 20261202
 ##==============================================================================
 ## Evoluciona a fgrLib (v1, descartada) agregando el objeto Informe para
 ## exportar bloques de contenido desde archivos .md / .tex (input_files/).
@@ -20,6 +20,9 @@
 ## -- Imagenes en .md: ![alt](ruta) => figure[H]. Ruta: la directa o bajo img/.
 ##    Escala con la directiva <!-- image: N --> en la linea previa (igual que
 ##    las tablas); caption = linea *cursiva* siguiente (si no, el alt).
+## -- Bloques de codigo (```lang): la directiva <!-- code: background =
+##    {r, g, b} --> en la linea previa fuerza el color de fondo (rgb 0-1 o
+##    0-255). En bloques <code ...>: atributo background="r, g, b".
 ## -- Comentarios HTML <!-- ... -->: se ocultan del PDF (se quedan en el .md).
 ## Anotaciones de formato:
 ## -- Párrafos se separan cuando tengo nueva linea en el medio como "espaciador".
@@ -71,6 +74,9 @@ LIB_DIR = os.path.dirname(os.path.abspath(__file__))
 # -- Imagenes en .md: ![alt](ruta) => figure[H]. Ruta: la directa o bajo img/
 #    (por defecto). Escala con <!-- image: N --> en la linea previa; caption =
 #    linea *cursiva* despues de la imagen (si no, el alt).
+# -- Bloques de codigo: <!-- code: background = {r, g, b} --> en la linea
+#    previa al fence fuerza el color de fondo (rgb 0-1 o 0-255); en bloques
+#    <code ...> usar el atributo background="r, g, b".
 # -- Comentarios HTML <!-- ... -->: se ocultan del PDF (se quedan en el .md).
 # -- Busca los archivos en input_files/ (directorio por defecto) o como ruta
 #    relativa al directorio del notebook.
@@ -276,6 +282,67 @@ def get_this_ipynb_filename():
 
 import re
 
+##===============================================================================
+## DIRECTIVA DE BLOQUES DE CODIGO (<!-- code: ... --> / atributo background)
+##===============================================================================
+## Fuerza el color de fondo de un bloque de codigo (lstlisting). El color por
+## defecto (codeBlockColor) viene del \lstset global del preamble; la directiva
+## lo sobrepone por bloque:
+##
+##   <!-- code: background = {1, 1, 1} -->
+##   ```tcl
+##   source script/floorplan
+##   ```
+##
+## El valor es {r, g, b} en rgb 0-1 (se acepta 0-255: se normaliza). Tambien
+## se acepta como atributo de bloques <code ...>:
+##   <code name="bash" background="1, 1, 1">
+def _normalizar_rgb(valor):
+	## "r, g, b" (0-1 o 0-255) => "r,g,b" en [0,1] (formato :g).
+	partes = valor.split(',')
+	if len(partes) != 3:
+		raise ValueError(f"background: se esperan 3 componentes (r, g, b): '{valor}'.")
+	vals = []
+	for x in partes:
+		try:
+			v = float(x)
+		except ValueError:
+			raise ValueError(f"background: valor no numerico '{x.strip()}' en '{valor}'.")
+		if v > 1:
+			v /= 255.0
+		if not 0.0 <= v <= 1.0:
+			raise ValueError(f"background: valor fuera de rango [0,1] (o [0,255]): '{x.strip()}' en '{valor}'.")
+		vals.append(f"{v:g}")
+	return ','.join(vals)
+
+
+def _color_spec_rgb(valor):
+	## "r, g, b" (0-1 o 0-255) => especificacion xcolor \color[RGB]{R,G,B}.
+	## Sintaxis probada: la forma de corchetes [RGB] con enteros 0-255.
+	## (rgb{..}, RGB{..} y rgb!.. NO son sintaxis valida de xcolor.)
+	vals = []
+	for x in _normalizar_rgb(valor).split(','):
+		vals.append(str(int(round(float(x) * 255.0))))
+	return r"\color[RGB]{%s,%s,%s}" % tuple(vals)
+
+
+def _directivo_code(directiva):
+	## Contenido de <!-- code: ... --> => '' o ' background="r,g,b"' (normalizado)
+	## como atributo extra para la etiqueta <code>. Claves no soportadas => error.
+	_claves = re.findall(r'([A-Za-z_]+)\s*=', directiva)
+	_desconocidas = [k for k in _claves if k != 'background']
+	if _desconocidas:
+		raise ValueError(
+			"directiva <!-- code: ... -->: clave(s) no soportada(s) %s (soportadas: background)."
+			% _desconocidas)
+	_mbg = re.search(r'background\s*=\s*\{\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\}', directiva)
+	if _claves and not _mbg:
+		raise ValueError("directiva <!-- code: ... -->: 'background' requiere un valor {r, g, b}.")
+	if not _mbg:
+		return ''
+	return ' background="%s"' % _normalizar_rgb(','.join(_mbg.groups()))
+
+
 def traducir_a_latex(md_texto):
 	## fgrLib_v2: sanitizar guion matematico unicode (U+2212) => guion comun.
 	## pdflatex no soporta U+2212 y rompe la compilacion (Unicode character error).
@@ -339,16 +406,26 @@ def traducir_a_latex(md_texto):
 			
 
 			
-		# 🔥 NUEVA LÓGICA: Detectar si hay un atributo lbl="..." para la referencia
+		# Atributo lbl="..." => referencia LaTeX; background="r, g, b" => color
+		## de fondo del bloque (sobrepone codeBlockColor del \lstset global).
 		match_lbl = re.search(r'lbl=["\'](.*?)["\']', atributos)
+		match_bg = re.search(r'background=["\'](.*?)["\']', atributos)
+		opciones_lst = f"style={estilo}"
 		if match_lbl:
-			label_val = match_lbl.group(1).strip()
-			opciones_lst = f"style={estilo},label={label_val}"
-		else:
-			opciones_lst = f"style={estilo}"
-			
-		# Se inyectan las opciones dinámicas en el entorno lstlisting
-		math_blocks[key] = f"\\begin{{lstlisting}}[{opciones_lst}]\n{codigo_interno}\n\\end{{lstlisting}}"
+			opciones_lst += f",label={match_lbl.group(1).strip()}"
+		## Se inyectan las opciones dinámicas en el entorno lstlisting.
+		bloque = f"\\begin{{lstlisting}}[{opciones_lst}]\n{codigo_interno}\n\\end{{lstlisting}}"
+		if match_bg:
+			## El color de fondo se aplica con un \lstset LOCAL agrupado: el
+			## parser de opciones del entorno [..] no tolera las comas de un
+			## color [RGB]{..} (xcolor: "Undefined color"), y \lstset (xkeyval)
+			## si las respeta. El grupo contiene la fuga para los siguientes
+			## bloques.
+			bloque = ("\\begingroup\n"
+			          "\\lstset{backgroundcolor=" + _color_spec_rgb(match_bg.group(1).strip()) + "}\n"
+			          + bloque + "\n"
+			          "\\endgroup")
+		math_blocks[key] = bloque
 		return key
 
 	## <latex> ... </latex> : codigo LaTeX LITERAL (passthrough verbatim).
@@ -393,10 +470,17 @@ def traducir_a_latex(md_texto):
 		return ''.join(out)
 
 	def _fence_sub(m):
-		_lang = m.group(1).strip()
+		## m.group(1) = directiva <!-- code: ... --> en la linea previa (o None);
+		## m.group(2) = lenguaje; m.group(3) = contenido.
+		_lang = m.group(2).strip()
 		_attr = f' name="{_lang}"' if _lang else ''
-		return f'<code{_attr}>\n{_ascii_code(m.group(2))}\n</code>'
-	md_texto = re.sub(r'```(\w*)\s*\n(.*?)```', _fence_sub, md_texto, flags=re.DOTALL)
+		if m.group(1) is not None:
+			_attr += _directivo_code(m.group(1).strip())
+		return f'<code{_attr}>\n{_ascii_code(m.group(3))}\n</code>'
+	## La directiva <!-- code: ... --> debe ir en la linea inmediata previa al
+	## fence (mismo patron que <!-- image: N --> y <!-- tabla: ... -->); admite
+	## indentacion (ej: fences dentro de items de lista).
+	md_texto = re.sub(r'(?:^[ \t]*<!--\s*code:\s*([^>\n]*?)-->[ \t\r]*\n[ \t]*)?```(\w*)\s*\n(.*?)```', _fence_sub, md_texto, flags=re.DOTALL | re.M)
 
 	md_texto = re.sub(r'<latex>(.*?)</latex>', latex_passthrough_sub, md_texto, flags=re.DOTALL)
 
